@@ -4,8 +4,10 @@ A fully offline, native Android version of the FinanceApp web project. It mirror
 the earnings, expenses, budgets, recurring entries, debts, reports, categories and
 currency settings in a single Kotlin + Jetpack Compose app.
 
+**Built by Enock Mushi.**
+
 - **No internet permission.** Nothing leaves the phone.
-- **No account.** All data is stored in a private SQLite database.
+- **Local app lock.** A password protects this phone's data; it is stored only as a salted PBKDF2 hash.
 - **Phone tools:** camera/gallery receipts and calendar reminders.
 - **Min Android:** 8.0 (API 26) · target API 37.
 
@@ -36,13 +38,29 @@ replace `signingConfig` in `app/build.gradle.kts`.
 ## First run
 
 - The database and default categories are created automatically.
+- On first launch you create a **local account**: enter your name (optional) and a
+  password of at least 4 characters. This is not a cloud account, and there is no
+  server. The password is stored only as a salted PBKDF2-HMAC-SHA256 hash on the
+  device, and is required every time the app starts or after a minute in the background.
+- There is no password reset. Forgetting the password means reinstalling the app,
+  which erases the local data — keep a JSON backup if that matters to you.
 - Add a transaction with the **+** buttons on Home/Ledger.
 - Set monthly limits under **Budgets**.
 - Add loans under **More → Debts** and record repayments.
 - Set up automatic entries under **More → Recurring**. Due entries post when the
   app opens, or immediately via **Post anything due now**.
 - Configure currency, theme, privacy mode, savings goal and backups under
-  **More → Settings**.
+  **More → Settings**. Change the app password or lock the app immediately from
+  the **App lock** section there.
+
+## Security and privacy
+
+- FinanceApp never requests the `INTERNET` permission, so it cannot send data anywhere.
+- The local password is never stored in plain text. Only a random salt and a PBKDF2
+  hash (150,000 iterations, SHA-256) are kept in the app's private DataStore.
+- The app locks on cold start and after 60 seconds in the background. Use
+  **Settings → App lock → Lock now** to lock it immediately.
+- JSON backups are **not** encrypted. Store them somewhere you trust.
 
 ## Backups
 
@@ -75,10 +93,11 @@ app\build\outputs\apk\release\app-release.apk
 ```
 app/src/main/java/com/financeapp/android/
 ├── MainActivity.kt            entry activity
-├── FinanceApp.kt              application container (repository + settings)
-├── data/                      models, SQLite, analytics, money formatting
+├── FinanceApp.kt              application container (repository + settings + auth)
+├── data/                      models, SQLite, analytics, money, auth store
 ├── ui/
-│   ├── RootScreen.kt          splash, bottom navigation, screen routing
+│   ├── RootScreen.kt          splash, app lock gate, bottom navigation, routing
+│   ├── AuthScreen.kt          local account setup and unlock screens
 │   ├── AppViewModel.kt        UI state and actions
 │   ├── components/            shared Compose widgets and date picker
 │   ├── screens/               dashboard, ledger, editor, budgets, reports,

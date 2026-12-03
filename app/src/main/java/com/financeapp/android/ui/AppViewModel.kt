@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,6 +33,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FinanceApp
     private val repository = app.repository
     private val settingsStore: SettingsStore = app.settingsStore
+    private val authStore = app.authStore
 
     val data = repository.data
     val ready = repository.ready
@@ -41,6 +43,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.Eagerly,
         initialValue = AppSettings(),
     )
+
+    /** False until the stored credentials have been read once. */
+    val authReady = authStore.credentials
+        .map { true }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val accountConfigured = authStore.credentials
+        .map { it != null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _unlocked = MutableStateFlow(false)
+    val unlocked = _unlocked.asStateFlow()
+
+    private var backgroundedAt = 0L
 
     private val _month = MutableStateFlow(YearMonth.now())
     val month = _month.asStateFlow()
@@ -62,6 +78,109 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun message(text: String) {
         _messages.tryEmit(text)
+    }
+
+    // ------------------------------------------------------------------
+    // Local account / app lock
+    // ------------------------------------------------------------------
+
+    fun createAccount(
+        displayName: String,
+        password: String,
+        confirm: String,
+        onResult: (String?) -> Unit,
+    ) {
+        when {
+            password.length < 4 -> {
+                onResult("Use at least 4 characters.")
+                return
+            }
+            password != confirm -> {
+                onResult("The passwords do not match.")
+                return
+            }
+        }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.Default) { authStore.setPassword(password) }
+                if (displayName.isNotBlank()) {
+                    settingsStore.update { it.copy(displayName = displayName.trim()) }
+                }
+            }.onSuccess {
+                _unlocked.value = true
+                message("Account created. App unlocked.")
+                onResult(null)
+            }.onFailure {
+                onResult(it.message?.takeIf { text -> text.isNotBlank() } ?: "Could not create the account.")
+            }
+        }
+    }
+
+    fun unlock(password: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val valid = runCatching {
+                withContext(Dispatchers.Default) { authStore.verify(password) }
+            }.getOrDefault(false)
+            if (valid) {
+                _unlocked.value = true
+                onResult(true)
+            } else {
+                onResult(false)
+            }
+        }
+    }
+
+    fun lock() {
+        _unlocked.value = false
+        backgroundedAt = 0L
+    }
+
+    fun changePassword(
+        current: String,
+        newPassword: String,
+        confirm: String,
+        onResult: (String?) -> Unit,
+    ) {
+        when {
+            newPassword.length < 4 -> {
+                onResult("Use at least 4 characters.")
+                return
+            }
+            newPassword != confirm -> {
+                onResult("The new passwords do not match.")
+                return
+            }
+        }
+        viewModelScope.launch {
+            val valid = runCatching {
+                withContext(Dispatchers.Default) { authStore.verify(current) }
+            }.getOrDefault(false)
+            if (!valid) {
+                onResult("Current password is incorrect.")
+                return@launch
+            }
+            runCatching {
+                withContext(Dispatchers.Default) { authStore.setPassword(newPassword) }
+            }.onSuccess {
+                message("Password changed")
+                onResult(null)
+            }.onFailure {
+                onResult(it.message?.takeIf { text -> text.isNotBlank() } ?: "Could not change the password.")
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        if (_unlocked.value) backgroundedAt = System.currentTimeMillis()
+    }
+
+    /** Locks the app when it has been in the background for more than a minute. */
+    fun onAppForegrounded() {
+        val since = backgroundedAt
+        backgroundedAt = 0L
+        if (since > 0L && _unlocked.value && System.currentTimeMillis() - since >= LOCK_AFTER_MS) {
+            _unlocked.value = false
+        }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -335,5 +454,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         is IllegalArgumentException, is IllegalStateException ->
             error.message ?: "Please check the values and try again."
         else -> error.message?.takeIf { it.isNotBlank() } ?: "Something went wrong."
+    }
+
+    companion object {
+        private const val LOCK_AFTER_MS = 60_000L
     }
 }

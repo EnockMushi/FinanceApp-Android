@@ -19,12 +19,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -32,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,7 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.financeapp.android.BuildConfig
 import com.financeapp.android.data.AppSettings
 import com.financeapp.android.data.CURRENCY_PRESETS
 import com.financeapp.android.data.FinanceData
@@ -51,6 +60,7 @@ import com.financeapp.android.ui.AppViewModel
 import com.financeapp.android.ui.components.AppTopBar
 import com.financeapp.android.ui.components.ChoiceChips
 import com.financeapp.android.ui.components.ConfirmDialog
+import com.financeapp.android.ui.components.DeveloperSignature
 import com.financeapp.android.ui.components.DropdownField
 import com.financeapp.android.util.shareCsv
 
@@ -72,6 +82,7 @@ fun SettingsScreen(
     var confirmReset by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showChangePassword by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -110,6 +121,37 @@ fun SettingsScreen(
                         onClick = { vm.updateSettings { it.copy(displayName = name.trim()) } },
                         shape = RoundedCornerShape(14.dp),
                     ) { Text("Save name") }
+                }
+            }
+
+            item {
+                SettingsCard("App lock", Icons.Filled.Lock) {
+                    Text(
+                        "FinanceApp asks for your password on every start and after a minute in the background.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { vm.lock() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Lock now")
+                        }
+                        OutlinedButton(
+                            onClick = { showChangePassword = true },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Change password")
+                        }
+                    }
                 }
             }
 
@@ -272,8 +314,12 @@ fun SettingsScreen(
             }
 
             item {
+                DeveloperSignature(version = BuildConfig.VERSION_NAME)
+            }
+
+            item {
                 Text(
-                    "FinanceApp Android 1.0 · Offline by design.\nNo internet permission, no analytics, no account.",
+                    "Offline by design. No internet permission, no analytics, no cloud account.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -325,6 +371,117 @@ fun SettingsScreen(
             },
         )
     }
+
+    if (showChangePassword) {
+        ChangePasswordDialog(
+            onChangePassword = { current, newPassword, confirm, onResult ->
+                vm.changePassword(current, newPassword, confirm, onResult)
+            },
+            onDismiss = { showChangePassword = false },
+        )
+    }
+}
+
+@Composable
+private fun ChangePasswordDialog(
+    onChangePassword: (current: String, newPassword: String, confirm: String, onResult: (String?) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var current by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun submit() {
+        when {
+            current.isEmpty() -> error = "Enter your current password."
+            newPassword.length < 4 -> error = "Use at least 4 characters."
+            newPassword != confirm -> error = "The new passwords do not match."
+            else -> {
+                busy = true
+                onChangePassword(current, newPassword, confirm) { problem ->
+                    busy = false
+                    if (problem == null) onDismiss() else error = problem
+                }
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Change password") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = current,
+                    onValueChange = {
+                        current = it
+                        error = null
+                    },
+                    label = { Text("Current password") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (visible) "Hide password" else "Show password",
+                            )
+                        }
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = {
+                        newPassword = it
+                        error = null
+                    },
+                    label = { Text("New password") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = {
+                        confirm = it
+                        error = null
+                    },
+                    label = { Text("Confirm new password") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { submit() }, enabled = !busy) {
+                Text(if (busy) "Saving…" else "Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable

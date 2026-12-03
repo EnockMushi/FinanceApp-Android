@@ -27,6 +27,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,9 +44,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.financeapp.android.R
@@ -91,7 +96,42 @@ fun RootScreen(vm: AppViewModel = viewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     FinanceAppTheme(themeMode = settings.themeMode) {
         CompositionLocalProvider(LocalPrivacy provides settings.privacyMode) {
-            RootContent(vm, settings)
+            val authReady by vm.authReady.collectAsStateWithLifecycle()
+            val accountConfigured by vm.accountConfigured.collectAsStateWithLifecycle()
+            val unlocked by vm.unlocked.collectAsStateWithLifecycle()
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            // Auto-lock bookkeeping: remember when the app left the foreground and
+            // let the view model decide whether the lock delay has elapsed.
+            DisposableEffect(lifecycleOwner, vm) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
+                        Lifecycle.Event.ON_START -> vm.onAppForegrounded()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            when {
+                !authReady -> SplashScreen()
+
+                !accountConfigured -> AccountSetupScreen(
+                    initialName = settings.displayName,
+                    onCreate = { name, password, confirm, onResult ->
+                        vm.createAccount(name, password, confirm, onResult)
+                    },
+                )
+
+                !unlocked -> UnlockScreen(
+                    displayName = settings.displayName,
+                    onUnlock = { password, onResult -> vm.unlock(password, onResult) },
+                )
+
+                else -> RootContent(vm, settings)
+            }
         }
     }
 }
@@ -280,6 +320,13 @@ private fun SplashScreen() {
                 "Your money, offline and on your phone",
                 color = Color.White.copy(alpha = 0.82f),
                 style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "by Enock Mushi",
+                color = Color.White.copy(alpha = 0.92f),
+                fontFamily = FontFamily.Cursive,
+                fontSize = 22.sp,
             )
         }
     }

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.financeapp.android.data.AppSettings
 import com.financeapp.android.data.FinanceData
 import com.financeapp.android.ui.AppViewModel
+import com.financeapp.android.ui.components.DeveloperSignature
 import com.financeapp.android.ui.components.money
 import com.financeapp.android.ui.theme.Indigo
 import com.financeapp.android.ui.theme.Sky
@@ -206,8 +207,12 @@ fun MoreScreen(
         }
 
         item {
+            DeveloperSignature()
+        }
+
+        item {
             Text(
-                "Everything is stored on this device. No account and no internet connection required.",
+                "Everything is stored on this device. No cloud account and no internet connection required.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
