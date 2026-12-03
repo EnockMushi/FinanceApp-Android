@@ -99,7 +99,14 @@ fun RootScreen(vm: AppViewModel = viewModel()) {
             val authReady by vm.authReady.collectAsStateWithLifecycle()
             val accountConfigured by vm.accountConfigured.collectAsStateWithLifecycle()
             val unlocked by vm.unlocked.collectAsStateWithLifecycle()
+            val newRecoveryCode by vm.newRecoveryCode.collectAsStateWithLifecycle()
+            val recovery by vm.recovery.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
+            var recovering by rememberSaveable { mutableStateOf(false) }
+
+            LaunchedEffect(unlocked, accountConfigured) {
+                if (unlocked || !accountConfigured) recovering = false
+            }
 
             // Auto-lock bookkeeping: remember when the app left the foreground and
             // let the view model decide whether the lock delay has elapsed.
@@ -118,16 +125,35 @@ fun RootScreen(vm: AppViewModel = viewModel()) {
             when {
                 !authReady -> SplashScreen()
 
+                newRecoveryCode != null -> RecoveryCodeScreen(
+                    code = newRecoveryCode.orEmpty(),
+                    onDone = { vm.acknowledgeRecoveryCode() },
+                )
+
                 !accountConfigured -> AccountSetupScreen(
                     initialName = settings.displayName,
-                    onCreate = { name, password, confirm, onResult ->
-                        vm.createAccount(name, password, confirm, onResult)
+                    onCreate = { name, password, confirm, questions, answers, onResult ->
+                        vm.createAccount(name, password, confirm, questions, answers, onResult)
                     },
+                )
+
+                recovering -> ForgotPasswordScreen(
+                    questions = recovery.questions,
+                    hasRecoveryCode = recovery.hasRecoveryCode,
+                    onResetWithAnswers = { answers, newPassword, confirm, onResult ->
+                        vm.resetPasswordWithAnswers(answers, newPassword, confirm, onResult)
+                    },
+                    onResetWithCode = { code, newPassword, confirm, onResult ->
+                        vm.resetPasswordWithRecoveryCode(code, newPassword, confirm, onResult)
+                    },
+                    onEraseEverything = { onDone -> vm.eraseEverything(onDone) },
+                    onBack = { recovering = false },
                 )
 
                 !unlocked -> UnlockScreen(
                     displayName = settings.displayName,
                     onUnlock = { password, onResult -> vm.unlock(password, onResult) },
+                    onForgotPassword = { recovering = true },
                 )
 
                 else -> RootContent(vm, settings)

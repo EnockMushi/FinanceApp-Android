@@ -1,5 +1,7 @@
 package com.financeapp.android.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -50,13 +52,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.financeapp.android.BuildConfig
 import com.financeapp.android.data.AppSettings
 import com.financeapp.android.data.CURRENCY_PRESETS
 import com.financeapp.android.data.FinanceData
+import com.financeapp.android.data.SECURITY_QUESTIONS
 import com.financeapp.android.data.centsToInput
 import com.financeapp.android.data.parseAmountToCents
 import com.financeapp.android.ui.AppViewModel
+import com.financeapp.android.ui.RecoveryCodeCard
 import com.financeapp.android.ui.components.AppTopBar
 import com.financeapp.android.ui.components.ChoiceChips
 import com.financeapp.android.ui.components.ConfirmDialog
@@ -83,6 +88,8 @@ fun SettingsScreen(
     var confirmRestore by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<android.net.Uri?>(null) }
     var showChangePassword by remember { mutableStateOf(false) }
+    var showRecoverySetup by remember { mutableStateOf(false) }
+    val recovery by vm.recovery.collectAsStateWithLifecycle()
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -151,6 +158,41 @@ fun SettingsScreen(
                             Spacer(Modifier.width(5.dp))
                             Text("Change password")
                         }
+                    }
+                }
+            }
+
+            item {
+                SettingsCard("Recovery", Icons.Filled.Key) {
+                    val questionsReady = recovery.questions.size == 2
+                    Text(
+                        if (questionsReady) {
+                            "Two security questions are set up. They can reset a forgotten password without erasing data."
+                        } else {
+                            "No security questions are set up yet. Without them, a forgotten password can only be solved by erasing local data."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (recovery.hasRecoveryCode) {
+                            "A recovery code is active. Codes are shown only once, so keep yours somewhere safe."
+                        } else {
+                            "No recovery code is active. Set up recovery to generate one."
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { showRecoverySetup = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (questionsReady) "Update questions and code" else "Set up recovery")
                     }
                 }
             }
@@ -380,6 +422,163 @@ fun SettingsScreen(
             onDismiss = { showChangePassword = false },
         )
     }
+
+    if (showRecoverySetup) {
+        RecoverySetupDialog(
+            initialQuestions = recovery.questions,
+            onSave = { questions, answers, onResult ->
+                vm.setRecovery(questions, answers, onResult)
+            },
+            onDismiss = { showRecoverySetup = false },
+        )
+    }
+}
+
+@Composable
+private fun RecoverySetupDialog(
+    initialQuestions: List<String>,
+    onSave: (questions: List<String>, answers: List<String>, onResult: (String?, String?) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var question1 by remember {
+        mutableStateOf(initialQuestions.getOrNull(0) ?: SECURITY_QUESTIONS.first())
+    }
+    var question2 by remember {
+        mutableStateOf(initialQuestions.getOrNull(1) ?: SECURITY_QUESTIONS.getOrElse(1) { SECURITY_QUESTIONS.first() })
+    }
+    var answer1 by remember { mutableStateOf("") }
+    var answer2 by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var generatedCode by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+
+    if (generatedCode != null) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Your new recovery code") },
+            text = {
+                Column {
+                    Text(
+                        "This code is shown only once. Write it down or copy it somewhere safe. The previous code, if any, no longer works.",
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    RecoveryCodeCard(generatedCode.orEmpty())
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText("FinanceApp recovery code", generatedCode.orEmpty()),
+                        )
+                    },
+                ) { Text("Copy") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("Done") }
+            },
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Recovery questions") },
+        text = {
+            Column {
+                Text(
+                    "Choose two questions. If you forget your password, correct answers let you set a new one. Answers ignore case and extra spaces.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                DropdownField(
+                    label = "Question 1",
+                    value = question1,
+                    options = SECURITY_QUESTIONS,
+                    optionLabel = { it },
+                    onSelect = {
+                        question1 = it
+                        error = null
+                    },
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = answer1,
+                    onValueChange = {
+                        answer1 = it
+                        error = null
+                    },
+                    label = { Text("Answer 1") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                )
+                Spacer(Modifier.height(10.dp))
+                DropdownField(
+                    label = "Question 2",
+                    value = question2,
+                    options = SECURITY_QUESTIONS,
+                    optionLabel = { it },
+                    onSelect = {
+                        question2 = it
+                        error = null
+                    },
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = answer2,
+                    onValueChange = {
+                        answer2 = it
+                        error = null
+                    },
+                    label = { Text("Answer 2") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                )
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    when {
+                        question1 == question2 -> error = "Choose two different questions."
+                        answer1.trim().length < 2 || answer2.trim().length < 2 ->
+                            error = "Answer both security questions."
+                        else -> {
+                            busy = true
+                            onSave(
+                                listOf(question1, question2),
+                                listOf(answer1, answer2),
+                            ) { problem, code ->
+                                busy = false
+                                if (problem == null && code != null) {
+                                    generatedCode = code
+                                } else {
+                                    error = problem ?: "Could not save the recovery details."
+                                }
+                            }
+                        }
+                    }
+                },
+                enabled = !busy,
+            ) { Text(if (busy) "Saving…" else "Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable

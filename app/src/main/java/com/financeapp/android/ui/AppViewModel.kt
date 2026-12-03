@@ -13,6 +13,7 @@ import com.financeapp.android.data.CurrencyPreset
 import com.financeapp.android.data.Debt
 import com.financeapp.android.data.Entry
 import com.financeapp.android.data.FinanceData
+import com.financeapp.android.data.RecoveryInfo
 import com.financeapp.android.data.RecurringEntry
 import com.financeapp.android.data.SettingsStore
 import kotlinx.coroutines.Dispatchers
@@ -53,10 +54,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         .map { it != null }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    val recovery = authStore.recovery
+        .stateIn(viewModelScope, SharingStarted.Eagerly, RecoveryInfo(emptyList(), false))
+
     private val _unlocked = MutableStateFlow(false)
     val unlocked = _unlocked.asStateFlow()
 
+    /** Non-null only while the signup recovery code is being shown once. */
+    private val _newRecoveryCode = MutableStateFlow<String?>(null)
+    val newRecoveryCode = _newRecoveryCode.asStateFlow()
+
     private var backgroundedAt = 0L
+    private var recoveryFailures = 0
+    private var recoveryCooldownUntil = 0L
 
     private val _month = MutableStateFlow(YearMonth.now())
     val month = _month.asStateFlow()
@@ -88,6 +98,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         displayName: String,
         password: String,
         confirm: String,
+        questions: List<String>,
+        answers: List<String>,
         onResult: (String?) -> Unit,
     ) {
         when {
@@ -99,19 +111,160 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onResult("The passwords do not match.")
                 return
             }
+            questions.size != 2 -> {
+                onResult("Choose two security questions.")
+                return
+            }
+            questions[0] == questions[1] -> {
+                onResult("Choose two different questions.")
+                return
+            }
+            answers.any { it.trim().length < 2 } -> {
+                onResult("Answer both security questions.")
+                return
+            }
         }
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.Default) { authStore.setPassword(password) }
+                val code = withContext(Dispatchers.Default) {
+                    authStore.createAccount(password, questions, answers)
+                }
                 if (displayName.isNotBlank()) {
                     settingsStore.update { it.copy(displayName = displayName.trim()) }
                 }
-            }.onSuccess {
+                code
+            }.onSuccess { code ->
+                _newRecoveryCode.value = code
                 _unlocked.value = true
-                message("Account created. App unlocked.")
+                recoveryFailures = 0
+                recoveryCooldownUntil = 0L
+                message("Account created. Save your recovery code.")
                 onResult(null)
             }.onFailure {
                 onResult(it.message?.takeIf { text -> text.isNotBlank() } ?: "Could not create the account.")
+            }
+        }
+    }
+
+    /** Called after the user confirms they saved the signup recovery code. */
+    fun acknowledgeRecoveryCode() {
+        _newRecoveryCode.value = null
+    }
+
+    fun setRecovery(
+        questions: List<String>,
+        answers: List<String>,
+        onResult: (error: String?, code: String?) -> Unit,
+    ) {
+        when {
+            questions.size != 2 -> {
+                onResult("Choose two security questions.", null)
+                return
+            }
+            questions[0] == questions[1] -> {
+                onResult("Choose two different questions.", null)
+                return
+            }
+            answers.any { it.trim().length < 2 } -> {
+                onResult("Answer both security questions.", null)
+                return
+            }
+        }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.Default) { authStore.setRecovery(questions, answers) }
+            }.onSuccess { code ->
+                message("Recovery set up")
+                onResult(null, code)
+            }.onFailure {
+                onResult(
+                    it.message?.takeIf { text -> text.isNotBlank() } ?: "Could not save the recovery details.",
+                    null,
+                )
+            }
+        }
+    }
+
+    fun resetPasswordWithAnswers(
+        answers: List<String>,
+        newPassword: String,
+        confirm: String,
+        onResult: (String?) -> Unit,
+    ) {
+        validateNewPassword(newPassword, confirm)?.let {
+            onResult(it)
+            return
+        }
+        cooldownMessage()?.let {
+            onResult(it)
+            return
+        }
+        viewModelScope.launch {
+            val valid = runCatching {
+                withContext(Dispatchers.Default) {
+                    authStore.resetPasswordWithAnswers(answers, newPassword)
+                }
+            }.getOrDefault(false)
+            if (valid) {
+                recoverySucceeded()
+                onResult(null)
+            } else {
+                noteRecoveryFailure()
+                onResult("One or more answers are incorrect.")
+            }
+        }
+    }
+
+    fun resetPasswordWithRecoveryCode(
+        code: String,
+        newPassword: String,
+        confirm: String,
+        onResult: (String?) -> Unit,
+    ) {
+        validateNewPassword(newPassword, confirm)?.let {
+            onResult(it)
+            return
+        }
+        if (code.isBlank()) {
+            onResult("Enter your recovery code.")
+            return
+        }
+        cooldownMessage()?.let {
+            onResult(it)
+            return
+        }
+        viewModelScope.launch {
+            val valid = runCatching {
+                withContext(Dispatchers.Default) {
+                    authStore.resetPasswordWithRecoveryCode(code, newPassword)
+                }
+            }.getOrDefault(false)
+            if (valid) {
+                recoverySucceeded()
+                onResult(null)
+            } else {
+                noteRecoveryFailure()
+                onResult("That recovery code is not correct.")
+            }
+        }
+    }
+
+    /** Erases the local database and account, then shows account setup again. */
+    fun eraseEverything(onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching {
+                repository.resetAll().getOrThrow()
+                authStore.clearCredentials()
+                settingsStore.update { it.copy(displayName = "") }
+            }.onSuccess {
+                _unlocked.value = false
+                _newRecoveryCode.value = null
+                recoveryFailures = 0
+                recoveryCooldownUntil = 0L
+                message("All local data erased")
+                onDone()
+            }.onFailure {
+                message("Could not erase data: ${friendly(it)}")
             }
         }
     }
@@ -181,6 +334,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (since > 0L && _unlocked.value && System.currentTimeMillis() - since >= LOCK_AFTER_MS) {
             _unlocked.value = false
         }
+    }
+
+    private fun validateNewPassword(newPassword: String, confirm: String): String? = when {
+        newPassword.length < 4 -> "Use at least 4 characters."
+        newPassword != confirm -> "The new passwords do not match."
+        else -> null
+    }
+
+    private fun cooldownMessage(): String? {
+        val remaining = recoveryCooldownUntil - System.currentTimeMillis()
+        return if (remaining > 0L) {
+            "Too many attempts. Try again in ${(remaining + 999L) / 1000L} seconds."
+        } else {
+            null
+        }
+    }
+
+    private fun noteRecoveryFailure() {
+        recoveryFailures += 1
+        if (recoveryFailures >= MAX_RECOVERY_ATTEMPTS) {
+            recoveryFailures = 0
+            recoveryCooldownUntil = System.currentTimeMillis() + RECOVERY_COOLDOWN_MS
+        }
+    }
+
+    private fun recoverySucceeded() {
+        recoveryFailures = 0
+        recoveryCooldownUntil = 0L
+        _unlocked.value = true
+        message("Password reset. App unlocked.")
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -458,5 +641,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val LOCK_AFTER_MS = 60_000L
+        private const val MAX_RECOVERY_ATTEMPTS = 5
+        private const val RECOVERY_COOLDOWN_MS = 30_000L
     }
 }
